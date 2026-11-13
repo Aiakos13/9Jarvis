@@ -26,6 +26,8 @@ const PERSIAN_TO_ENGLISH = {
   مترجم: "translator",
   کد: "code",
   برنامه: "programming",
+  "برنامه مطالعه": "learning study-plan",
+  "برنامه درسی": "learning study-plan",
   برنامه‌نویسی: "programming",
   "برنامه نویسی": "programming",
   جاوااسکریپت: "javascript",
@@ -191,6 +193,39 @@ const PERSIAN_TO_ENGLISH = {
   بصری: "visual",
   اشیا: "objects",
   شیء: "object",
+  // Intent coverage improvements
+  پروژه: "project",
+  پروژه‌ها: "project",
+  پروژه‌ام: "project",
+
+  اسکریپت: "script",
+  اسکریپت‌ها: "script",
+  اسکریپت‌های: "script",
+
+  فایل‌ها: "file",
+  فایل‌های: "file",
+  پوشه‌ها: "folder",
+  پوشه‌های: "folder",
+
+  ایمیل‌ها: "email",
+  ایمیل‌های: "email",
+
+  سایت: "website",
+  سایت‌ها: "website",
+
+  اطلاعات: "information",
+  چند: "multiple",
+  مقایسه: "compare",
+  چندمرحله‌ای: "multi-step",
+  امنیتی: "security",
+  اتوماسیون: "automation",
+  اتوماسیون‌ها: "automation",
+  نرم‌افزار: "software",
+  "نرم افزار": "software",
+  تحلیل: "analyze",
+  تحلیل‌کردن: "analyze",
+  اسکرین‌شات: "screenshot",
+  تصویری: "image",
 };
 
 const PERSIAN_STOP_WORDS = new Set([
@@ -324,6 +359,38 @@ const TOKEN_SYNONYMS = {
   programming: "programming",
   coding: "programming",
   developer: "programming",
+  project: "project",
+  projects: "project",
+
+  script: "script",
+  scripts: "script",
+
+  files: "file",
+  folders: "folder",
+  emails: "email",
+  image: "image",
+  images: "image",
+
+  compare: "compare",
+  compares: "compare",
+
+  research: "research",
+  researches: "research",
+  analysis: "analyze",
+  analyzes: "analyze",
+  design: "design",
+  designs: "design",
+  "study-plan": "study-plan",
+  "multi-step": "multi-step",
+  screenshot: "image",
+  screenshots: "image",
+  analyze: "analyze",
+  analysing: "analyze",
+  analyzing: "analyze",
+  automation: "automation",
+  automate: "automation",
+  automating: "automation",
+  software: "software",
 };
 
 const CODE_PATTERNS = [
@@ -368,12 +435,18 @@ function extractIntentText(value) {
 
 function tokenize(value, options = {}) {
   const originalText = normalizeText(value);
-  const text = options.intentOnly
+  let text = options.intentOnly
     ? extractIntentText(originalText)
     : originalText;
 
-  const tokens = text.match(/[\p{L}\p{N}][\p{L}\p{N}\u200c_-]*/gu) || [];
+  // Normalize known multi-word Persian intents before tokenization.
+  for (const [phrase, mapped] of Object.entries(PERSIAN_TO_ENGLISH)) {
+    if (phrase.includes(" ") && text.includes(phrase)) {
+      text = text.split(phrase).join(` ${mapped} `);
+    }
+  }
 
+  const tokens = text.match(/[\p{L}\p{N}][\p{L}\p{N}\u200c_-]*/gu) || [];
   const result = [];
 
   for (const rawToken of tokens) {
@@ -394,15 +467,6 @@ function tokenize(value, options = {}) {
       result.push(mapped);
     }
   }
-
-  // If the input contains only code, retain a programming intent.
-  // if (
-  //   options.intentOnly &&
-  //   result.length === 0 &&
-  //   hasCodeSyntax(originalText)
-  // ) {
-  //   return ["code", "programming"];
-  // }
 
   return [...new Set(result)];
 }
@@ -638,11 +702,40 @@ function findRelevantSkills(userInput, options = {}) {
         bodyTokens.has(token),
       ).length;
 
-      const eligible =
-        nameMatches >= 1 ||
-        descriptionMatches >= 2 ||
-        (bodyMatches >= 3 && bodyMatches / queryTokens.length >= 0.5);
+      const qualificationTokens = queryTokens.filter((token) => {
+        if (token === "review" && queryTokens.length > 1) {
+          return false;
+        }
 
+        if (
+          (token === "system" || token === "design") &&
+          queryTokens.includes("automation")
+        ) {
+          return false;
+        }
+
+        return true;
+      });
+
+      const qualificationNameMatches = qualificationTokens.filter((token) =>
+        nameTokens.has(token),
+      ).length;
+
+      const qualificationDescriptionMatches = qualificationTokens.filter(
+        (token) => descriptionTokens.has(token),
+      ).length;
+
+      const qualificationBodyMatches = qualificationTokens.filter((token) =>
+        bodyTokens.has(token),
+      ).length;
+
+      const eligible =
+        qualificationNameMatches >= 1 ||
+        qualificationDescriptionMatches >= 2 ||
+        (qualificationBodyMatches >= 3 &&
+          qualificationBodyMatches / Math.max(qualificationTokens.length, 1) >=
+            0.5 &&
+          qualificationDescriptionMatches >= 1);
       const rawScore =
         nameMatches * 3 + descriptionMatches * 2 + bodyMatches * 0.5;
 

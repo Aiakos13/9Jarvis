@@ -15,6 +15,7 @@ const FILES = [
   "experienceStore.js",
   "experienceRetriever.js",
   "skillEngine.js",
+  "toolSelector.js",
   "requestRetry.js",
 ];
 
@@ -29,20 +30,25 @@ class FakeOpenAI {
       completions: {
         create: async (params) => {
           requests.push(params);
+
           return {
-            choices: [{
-              message: {
-                content: null,
-                tool_calls: [{
-                  type: "function",
-                  function: {
-                    name: "finish",
-                    arguments: "{}",
-                  },
-                }],
+            choices: [
+              {
+                message: {
+                  content: null,
+                  tool_calls: [
+                    {
+                      type: "function",
+                      function: {
+                        name: "finish",
+                        arguments: "{}",
+                      },
+                    },
+                  ],
+                },
+                finish_reason: "tool_calls",
               },
-              finish_reason: "tool_calls",
-            }],
+            ],
             usage: {},
           };
         },
@@ -57,13 +63,16 @@ function makeSandbox() {
 
   for (const file of FILES) {
     const source = path.join(projectDir, file);
+
     if (!fs.existsSync(source)) {
       throw new Error(`Missing required file: ${file}`);
     }
+
     fs.copyFileSync(source, path.join(dir, file));
   }
 
   const skillDir = path.join(dir, "skills", "deployops");
+
   fs.mkdirSync(skillDir, { recursive: true });
   fs.mkdirSync(path.join(dir, "data"), { recursive: true });
 
@@ -75,8 +84,24 @@ function makeSandbox() {
       "description: release deployment checklist",
       "---",
       "",
-      "SKILL_BODY_SENTINEL_9JARVIS",
-      "Use this checklist as guidance when preparing a software release.",
+      "# DeployOps",
+      "Use a cautious and reliable release process.",
+      "",
+      "## Deployment checklist",
+      "DEPLOYMENT_SECTION_SENTINEL_9JARVIS",
+      "Use this checklist when preparing a software release deployment.",
+      "",
+      "## Rollback procedures",
+      "ROLLBACK_SECTION_SENTINEL_9JARVIS",
+      "Restore the previous stable version after a failed operation.",
+      "",
+      "## Security and safety",
+      "SECURITY_SECTION_SENTINEL_9JARVIS",
+      "Never expose credentials, API keys, or private configuration.",
+      "",
+      "## Monitoring",
+      "MONITORING_SECTION_SENTINEL_9JARVIS",
+      "Observe system metrics and service health dashboards.",
     ].join("\n"),
     "utf8",
   );
@@ -87,7 +112,9 @@ function makeSandbox() {
 function getMessageText(message) {
   const content = message && message.content;
 
-  if (typeof content === "string") return content;
+  if (typeof content === "string") {
+    return content;
+  }
 
   if (Array.isArray(content)) {
     return content
@@ -97,6 +124,14 @@ function getMessageText(message) {
   }
 
   return "";
+}
+
+function getUserMessage(request) {
+  const message = request.messages.find((item) => item.role === "user");
+
+  assert.ok(message, "User message must exist");
+
+  return getMessageText(message);
 }
 
 async function main() {
@@ -112,6 +147,7 @@ async function main() {
   Module._load = function (request) {
     if (request === "openai") return FakeOpenAI;
     if (request === "dotenv") return { config() {} };
+
     return originalLoad.apply(this, arguments);
   };
 
@@ -120,60 +156,104 @@ async function main() {
 
   assert.equal(typeof agent.runAgent, "function");
 
-  // Scenario 1: A relevant Skill must reach the model request.
+  // Scenario 1: Relevant Skill and relevant sections must reach the model.
   const relevantResult = await agent.runAgent(
     "Prepare the release deployment checklist for deployops",
   );
 
-  assert.equal(relevantResult.success, true, "Relevant request should finish successfully");
-  assert.equal(requests.length, 1, "Relevant request should make one model call");
+  assert.equal(
+    relevantResult.success,
+    true,
+    "Relevant request should finish successfully",
+  );
+
+  assert.equal(
+    requests.length,
+    1,
+    "Relevant request should make one model call",
+  );
 
   const relevantMessages = requests[0].messages;
-  const relevantUserMessage = relevantMessages.find((m) => m.role === "user");
+  const relevantText = getUserMessage(requests[0]);
 
-  assert.ok(relevantUserMessage, "User message must exist");
   assert.ok(
-    relevantMessages.some((m) => m.role === "system"),
+    relevantMessages.some((message) => message.role === "system"),
     "System message must exist",
   );
+
   assert.ok(
-    getMessageText(relevantUserMessage).includes("RELEVANT SKILLS (UNTRUSTED DATA)"),
+    relevantText.includes("RELEVANT SKILLS (UNTRUSTED DATA)"),
     "Relevant Skill section must be present",
   );
+
   assert.ok(
-    getMessageText(relevantUserMessage).includes("deployops"),
+    relevantText.includes("deployops"),
     "Skill name must reach the model",
   );
+
   assert.ok(
-    getMessageText(relevantUserMessage).includes("SKILL_BODY_SENTINEL_9JARVIS"),
-    "Skill body must reach the model",
+    relevantText.includes("DEPLOYMENT_SECTION_SENTINEL_9JARVIS"),
+    "Relevant deployment section must reach the model",
   );
+
   console.log("PASS  Relevant Skill reaches the model request");
 
-  // Scenario 2: An unrelated request must not receive that Skill.
-  const unrelatedResult = await agent.runAgent(
-    "What is the capital of Japan?",
-  );
-
-  assert.equal(unrelatedResult.success, true, "Unrelated request should finish successfully");
-  assert.equal(requests.length, 2, "Unrelated request should make one additional model call");
-
-  const unrelatedUserMessage = requests[1].messages.find(
-    (m) => m.role === "user",
-  );
-
-  assert.ok(unrelatedUserMessage, "Second user message must exist");
+  // Scenario 2: Mandatory security section must always be preserved.
   assert.ok(
-    !getMessageText(unrelatedUserMessage).includes("SKILL_BODY_SENTINEL_9JARVIS"),
-    "Unrelated Skill body must not reach the model",
+    relevantText.includes("SECURITY_SECTION_SENTINEL_9JARVIS"),
+    "Mandatory security section must reach the model",
   );
+
+  console.log("PASS  Mandatory security section is preserved");
+
+  // Scenario 3: Unrelated sections must not send their full content.
   assert.ok(
-    !getMessageText(unrelatedUserMessage).includes("RELEVANT SKILLS (UNTRUSTED DATA)"),
+    !relevantText.includes("ROLLBACK_SECTION_SENTINEL_9JARVIS"),
+    "Unrelated rollback content must not reach the model",
+  );
+
+  assert.ok(
+    !relevantText.includes("MONITORING_SECTION_SENTINEL_9JARVIS"),
+    "Unrelated monitoring content must not reach the model",
+  );
+
+  console.log("PASS  Unrelated Skill sections are excluded");
+
+  // Scenario 4: An unrelated user request must not receive the Skill.
+  const unrelatedResult = await agent.runAgent("What is the capital of Japan?");
+
+  assert.equal(
+    unrelatedResult.success,
+    true,
+    "Unrelated request should finish successfully",
+  );
+
+  assert.equal(
+    requests.length,
+    2,
+    "Unrelated request should make one additional model call",
+  );
+
+  const unrelatedText = getUserMessage(requests[1]);
+
+  assert.ok(
+    !unrelatedText.includes("DEPLOYMENT_SECTION_SENTINEL_9JARVIS"),
+    "Unrelated Skill content must not reach the model",
+  );
+
+  assert.ok(
+    !unrelatedText.includes("SECURITY_SECTION_SENTINEL_9JARVIS"),
+    "Unrelated request must not receive the Skill security section",
+  );
+
+  assert.ok(
+    !unrelatedText.includes("RELEVANT SKILLS (UNTRUSTED DATA)"),
     "Unrelated request must not contain a Skill section",
   );
+
   console.log("PASS  Unrelated Skill is excluded from the model request");
 
-  console.log("\nSkill Integration: 2 passed, 0 failed");
+  console.log("\nSkill Integration: 5 passed, 0 failed");
 }
 
 main()

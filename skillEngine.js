@@ -368,8 +368,8 @@ const TOKEN_SYNONYMS = {
   files: "file",
   folders: "folder",
   emails: "email",
-  image: "image",
-  images: "image",
+  screenshot: "screenshot",
+  screenshots: "screenshot",
 
   compare: "compare",
   compares: "compare",
@@ -382,8 +382,7 @@ const TOKEN_SYNONYMS = {
   designs: "design",
   "study-plan": "study-plan",
   "multi-step": "multi-step",
-  screenshot: "image",
-  screenshots: "image",
+
   analyze: "analyze",
   analysing: "analyze",
   analyzing: "analyze",
@@ -729,9 +728,20 @@ function findRelevantSkills(userInput, options = {}) {
         bodyTokens.has(token),
       ).length;
 
+      const isVisualRequest =
+        qualificationTokens.includes("image") ||
+        qualificationTokens.includes("images") ||
+        qualificationTokens.includes("screenshot") ||
+        qualificationTokens.includes("visual");
+
       const eligible =
         qualificationNameMatches >= 1 ||
         qualificationDescriptionMatches >= 2 ||
+        (isVisualRequest &&
+          qualificationDescriptionMatches >= 1 &&
+          qualificationBodyMatches >= 2 &&
+          qualificationBodyMatches / Math.max(qualificationTokens.length, 1) >=
+            0.5) ||
         (qualificationBodyMatches >= 3 &&
           qualificationBodyMatches / Math.max(qualificationTokens.length, 1) >=
             0.5 &&
@@ -750,10 +760,183 @@ function findRelevantSkills(userInput, options = {}) {
     .sort((a, b) => b.score - a.score || a.name.localeCompare(b.name))
     .slice(0, maxResults);
 }
+function parseSkillSections(body) {
+  const lines = String(body || "").split(/\r?\n/);
+  const sections = [];
+  const introLines = [];
+  let currentSection = null;
+
+  for (const line of lines) {
+    const headingMatch = line.match(/^##\s+(.+?)\s*#*\s*$/);
+
+    if (headingMatch) {
+      if (currentSection) {
+        currentSection.content = currentSection.lines.join("\n").trim();
+        delete currentSection.lines;
+        sections.push(currentSection);
+      }
+
+      currentSection = {
+        heading: headingMatch[1].trim(),
+        lines: [],
+      };
+
+      continue;
+    }
+
+    if (currentSection) {
+      currentSection.lines.push(line);
+    } else {
+      introLines.push(line);
+    }
+  }
+
+  if (currentSection) {
+    currentSection.content = currentSection.lines.join("\n").trim();
+    delete currentSection.lines;
+    sections.push(currentSection);
+  }
+
+  return {
+    intro: introLines.join("\n").trim(),
+    sections,
+  };
+}
+
+function isMandatorySkillSection(heading) {
+  return /security|privacy|safety|limitation|user control|authorization|permission|project protection|explicit user intent|حریم خصوصی|امنیت|ایمنی|محدودیت|کنترل کاربر|مجوز|اجازه|حفاظت از پروژه/i.test(
+    normalizeText(heading),
+  );
+}
+
+function prepareSkillForPrompt(skill, userInput) {
+  const parsed = parseSkillSections(skill.body);
+  const queryTokens = tokenize(userInput, { intentOnly: true });
+
+  const summary = {
+    name: String(skill.name || ""),
+    description: String(skill.description || ""),
+    introduction: parsed.intro,
+    availableSections: parsed.sections.map((section) => section.heading),
+  };
+
+  // No section structure: preserve the original content.
+  if (parsed.sections.length === 0) {
+    return {
+      ...summary,
+      mode: "full",
+      selectedSections: [],
+      content: String(skill.body || ""),
+    };
+  }
+
+  const scoredSections = parsed.sections.map((section) => {
+    const headingTokens = tokenize(section.heading);
+    const bodyTokens = tokenize(section.content);
+
+    const headingMatches = headingTokens.filter((token) =>
+      queryTokens.includes(token),
+    ).length;
+
+    const bodyMatches = bodyTokens.filter((token) =>
+      queryTokens.includes(token),
+    ).length;
+
+    return {
+      ...section,
+      headingMatches,
+      bodyMatches,
+      mandatory: isMandatorySkillSection(section.heading),
+    };
+  });
+
+  // Prefer heading matches. Body matches are only a stronger fallback.
+  const isScreenshotRequest = queryTokens.includes("screenshot");
+
+  const GENERIC_HEADING_TOKENS = new Set([
+    "analyze",
+    "analysis",
+    "review",
+    "explain",
+    "help",
+    "general",
+    "overview",
+  ]);
+
+  const relevantSections = scoredSections.filter((section) => {
+    const headingTokens = tokenize(section.heading);
+
+    const specificHeadingMatches = headingTokens.filter(
+      (token) =>
+        queryTokens.includes(token) && !GENERIC_HEADING_TOKENS.has(token),
+    ).length;
+
+    if (
+      specificHeadingMatches >= 1 ||
+      (section.bodyMatches >= 3 &&
+        section.bodyMatches >= queryTokens.length * 0.4)
+    ) {
+      return true;
+    }
+
+    if (
+      isScreenshotRequest &&
+      /visual computer interaction|screenshot and ui analysis/i.test(
+        section.heading,
+      )
+    ) {
+      return true;
+    }
+
+    return false;
+  });
+
+  // Preserve the original safe fallback if no relevant section is found.
+  const fallback = relevantSections.length === 0;
+
+  let selectedSections;
+
+  if (fallback) {
+    selectedSections = scoredSections;
+  } else {
+    const selectedHeadings = new Set(
+      relevantSections.map((section) => section.heading),
+    );
+
+    selectedSections = [
+      ...relevantSections,
+      ...scoredSections.filter(
+        (section) =>
+          section.mandatory && !selectedHeadings.has(section.heading),
+      ),
+    ];
+  }
+
+  // Preserve the original document order.
+  const selectedHeadingSet = new Set(
+    selectedSections.map((section) => section.heading),
+  );
+
+  selectedSections = scoredSections.filter((section) =>
+    selectedHeadingSet.has(section.heading),
+  );
+
+  return {
+    ...summary,
+    mode: fallback ? "full-fallback" : "layered",
+    selectedSections: selectedSections.map(({ heading, content }) => ({
+      heading,
+      content,
+    })),
+  };
+}
+
 module.exports = {
   loadSkills,
   findRelevantSkills,
   parseFrontmatter,
   normalizeText,
   tokenize,
+  parseSkillSections,
+  prepareSkillForPrompt,
 };

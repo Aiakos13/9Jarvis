@@ -27,6 +27,7 @@ const FILES = [
   "experienceStore.js",
   "experienceRetriever.js",
   "skillEngine.js",
+  "toolSelector.js",
   "requestRetry.js",
 ];
 for (const f of FILES)
